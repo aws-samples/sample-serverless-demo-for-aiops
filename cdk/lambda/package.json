@@ -4,7 +4,9 @@
   "description": "Lambda functions for the CDK sample app",
   "main": "index.js",
   "dependencies": {
-    "aws-sdk": "2.1502.0",
-    "aws-xray-sdk-core": "3.5.3"
+    "@aws-sdk/client-dynamodb": "^3.709.0",
+    "@aws-sdk/client-s3": "^3.709.0",
+    "@aws-sdk/lib-dynamodb": "^3.709.0",
+    "aws-xray-sdk-core": "^3.10.1"
   }
 }

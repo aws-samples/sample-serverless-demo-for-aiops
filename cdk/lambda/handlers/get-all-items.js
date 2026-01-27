@@ -1,21 +1,16 @@
-// Add X-Ray tracing
 const AWSXRay = require('aws-xray-sdk-core');
-const AWS = AWSXRay.captureAWS(require('aws-sdk'));
+const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
+const { DynamoDBDocumentClient, ScanCommand } = require('@aws-sdk/lib-dynamodb');
 
-// Configure AWS SDK to not retry on throttling
-AWS.config.update({
-    maxRetries: 0,
-    httpOptions: {
-        timeout: 1000 // 1 second timeout
+const client = AWSXRay.captureAWSv3Client(new DynamoDBClient({
+    maxAttempts: 1,
+    requestHandler: {
+        requestTimeout: 1000
     }
-});
+}));
 
-// Create DynamoDB client with specific configuration to ensure throttling errors are propagated
-const docClient = new AWS.DynamoDB.DocumentClient({
-    maxRetries: 0,
-    retryDelayOptions: {
-        base: 0
-    }
+const docClient = DynamoDBDocumentClient.from(client, {
+    marshallOptions: { removeUndefinedValues: true }
 });
 
 /**
@@ -55,7 +50,7 @@ exports.getAllItemsHandler = async (event, context) => {
         console.error('Error in getAllItemsHandler:', err);
         
         // Explicitly log throttling errors
-        if (err.code === 'ProvisionedThroughputExceededException') {
+        if (err.name === 'ProvisionedThroughputExceededException') {
             console.error('DynamoDB Throttling Error detected in getAllItemsHandler');
         }
         
@@ -66,7 +61,7 @@ exports.getAllItemsHandler = async (event, context) => {
             },
             body: JSON.stringify({
                 message: err.message || 'Internal server error',
-                errorType: err.code || err.name || 'Error',
+                errorType: err.name || 'Error',
                 stackTrace: err.stack || ''
             })
         };
@@ -75,21 +70,18 @@ exports.getAllItemsHandler = async (event, context) => {
 };
 
 const getAllItems = async () => {
-    let response;
     try {
-        const params = {
+        const response = await docClient.send(new ScanCommand({
             TableName: process.env.SAMPLE_TABLE
-        };
-        response = await docClient.scan(params).promise();
+        }));
+        return response;
     } catch (err) {
         console.error('Error in getAllItems:', err);
         
-        // Explicitly log throttling errors
-        if (err.code === 'ProvisionedThroughputExceededException') {
+        if (err.name === 'ProvisionedThroughputExceededException') {
             console.error('DynamoDB Throttling Error detected in getAllItems');
         }
         
-        throw err; // Make sure to propagate the error
+        throw err;
     }
-    return response;
 };

@@ -6,6 +6,16 @@ You can set the stack name using the STACK_NAME environment variable. If not set
 
 You can set the alarm notification email using the ALARM_EMAIL environment variable. If not set, it defaults to 'demo@example.com'.
 
+## Prerequisites
+
+Before deploying, install Lambda dependencies:
+
+```bash
+cd cdk/lambda
+npm install
+cd ../..
+```
+
 ## Deployment Scripts
 
 ### Setup Script

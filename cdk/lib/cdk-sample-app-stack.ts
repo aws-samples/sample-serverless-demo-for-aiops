@@ -256,10 +256,13 @@ export class CdkSampleAppStack extends cdk.Stack {
     const api = new apigateway.RestApi(this, 'Api', {
       restApiName: 'Sample API',
       description: 'API for sample serverless application',
+      cloudWatchRole: true,
       deployOptions: {
         stageName: 'Prod',
-        tracingEnabled: true, // Enable X-Ray tracing
-        metricsEnabled: true, // Enable CloudWatch metrics
+        tracingEnabled: true,
+        metricsEnabled: true,
+        loggingLevel: apigateway.MethodLoggingLevel.ERROR,
+        dataTraceEnabled: false,
         accessLogDestination: new apigateway.LogGroupLogDestination(accessLogGroup),
         accessLogFormat: apigateway.AccessLogFormat.jsonWithStandardFields({
           caller: true,

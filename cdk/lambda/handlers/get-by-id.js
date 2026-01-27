@@ -1,30 +1,25 @@
-// Add X-Ray tracing
 const AWSXRay = require('aws-xray-sdk-core');
-const AWS = AWSXRay.captureAWS(require('aws-sdk'));
+const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
+const { DynamoDBDocumentClient, GetCommand } = require('@aws-sdk/lib-dynamodb');
+const { S3Client, GetObjectCommand } = require('@aws-sdk/client-s3');
 
-// Configure AWS SDK to not retry on throttling
-AWS.config.update({
-  maxRetries: 0,
-  httpOptions: {
-    timeout: 1000 // 1 second timeout
+const dynamoClient = AWSXRay.captureAWSv3Client(new DynamoDBClient({
+  maxAttempts: 1,
+  requestHandler: {
+    requestTimeout: 1000
   }
+}));
+
+const docClient = DynamoDBDocumentClient.from(dynamoClient, {
+  marshallOptions: { removeUndefinedValues: true }
 });
 
-// Create DynamoDB client with specific configuration to ensure throttling errors are propagated
-const docClient = new AWS.DynamoDB.DocumentClient({
-  maxRetries: 0,
-  retryDelayOptions: {
-    base: 0
+const s3 = AWSXRay.captureAWSv3Client(new S3Client({
+  maxAttempts: 1,
+  requestHandler: {
+    requestTimeout: 1000
   }
-});
-
-// Create S3 client
-const s3 = new AWS.S3({
-  maxRetries: 0,
-  retryDelayOptions: {
-    base: 0
-  }
-});
+}));
 
 /**
  * Generate a random ID that is guaranteed to be different from the original
@@ -85,32 +80,27 @@ exports.getByIdHandler = async (event, context) => {
     let content = null;
     if (item.Item.s3Key) {
       try {
-        const s3Params = {
+        console.log(`Retrieving content from S3: ${process.env.CONTENT_BUCKET}/${item.Item.s3Key}`);
+        const s3Response = await s3.send(new GetObjectCommand({
           Bucket: process.env.CONTENT_BUCKET,
           Key: item.Item.s3Key
-        };
-        
-        console.log(`Retrieving content from S3: ${process.env.CONTENT_BUCKET}/${item.Item.s3Key}`);
-        const s3Response = await s3.getObject(s3Params).promise();
+        }));
         
         if (s3Response.Body) {
-          content = JSON.parse(s3Response.Body.toString('utf-8'));
+          content = JSON.parse(await s3Response.Body.transformToString());
           console.log('Successfully retrieved content from S3');
         }
       } catch (s3Error) {
         console.error('Error retrieving from S3:', s3Error);
         
-        // Check if this is an access error
-        if (s3Error.code && (s3Error.code === 'AccessDenied' || s3Error.code === 'AccessControlListNotSupported')) {
+        if (s3Error.name === 'AccessDenied' || s3Error.name === 'AccessControlListNotSupported') {
           console.error('S3 Access Error detected. Populating error if configured');
           
-          // If we're simulating S3 access errors, we want to propagate this error
           if (process.env.POPULATE_ACCESS_ERROR === 'true') {
             throw s3Error;
           }
         }
         
-        // For other S3 errors or if not simulating, we'll continue with just the DynamoDB data
         console.log('Continuing with just the DynamoDB data');
       }
     }
@@ -132,10 +122,10 @@ exports.getByIdHandler = async (event, context) => {
     console.error('Error in getByIdHandler:', err);
     
     // Explicitly log specific errors
-    if (err.code === 'ProvisionedThroughputExceededException') {
+    if (err.name === 'ProvisionedThroughputExceededException') {
       console.error('DynamoDB Throttling Error detected in getByIdHandler');
-    } else if (err.code && err.code.startsWith('Access')) {
-      console.error('S3 Access Error detected in getByIdHandler:', err.code);
+    } else if (err.name && err.name.startsWith('Access')) {
+      console.error('S3 Access Error detected in getByIdHandler:', err.name);
     }
     
     response = {
@@ -145,7 +135,7 @@ exports.getByIdHandler = async (event, context) => {
       },
       body: JSON.stringify({
         message: err.message || 'Internal server error',
-        errorType: err.code || err.name || 'Error',
+        errorType: err.name || 'Error',
         stackTrace: err.stack || ''
       })
     };
@@ -154,23 +144,19 @@ exports.getByIdHandler = async (event, context) => {
 };
 
 const getItemById = async (id) => {
-  let response;
   try {
-    const params = {
+    const response = await docClient.send(new GetCommand({
       TableName: process.env.SAMPLE_TABLE,
       Key: { id: id }
-    };
-
-    response = await docClient.get(params).promise();
+    }));
+    return response;
   } catch (err) {
     console.error('Error in getItemById:', err);
     
-    // Explicitly log throttling errors
-    if (err.code === 'ProvisionedThroughputExceededException') {
+    if (err.name === 'ProvisionedThroughputExceededException') {
       console.error('DynamoDB Throttling Error detected in getItemById');
     }
     
-    throw err; // Make sure to propagate the error
+    throw err;
   }
-  return response;
 };

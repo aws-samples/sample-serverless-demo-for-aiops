@@ -1,31 +1,26 @@
-// Add X-Ray tracing
 const AWSXRay = require('aws-xray-sdk-core');
-const AWS = AWSXRay.captureAWS(require('aws-sdk'));
-const { v4: uuidv4 } = require('uuid');
+const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
+const { DynamoDBDocumentClient, PutCommand } = require('@aws-sdk/lib-dynamodb');
+const { S3Client, PutObjectCommand } = require('@aws-sdk/client-s3');
+const { randomUUID } = require('crypto');
 
-// Configure AWS SDK to not retry on throttling
-AWS.config.update({
-    maxRetries: 0,
-    httpOptions: {
-        timeout: 1000 // 1 second timeout
+const dynamoClient = AWSXRay.captureAWSv3Client(new DynamoDBClient({
+    maxAttempts: 1,
+    requestHandler: {
+        requestTimeout: 1000
     }
+}));
+
+const docClient = DynamoDBDocumentClient.from(dynamoClient, {
+    marshallOptions: { removeUndefinedValues: true }
 });
 
-// Create DynamoDB client with specific configuration to ensure throttling errors are propagated
-const docClient = new AWS.DynamoDB.DocumentClient({
-    maxRetries: 0,
-    retryDelayOptions: {
-        base: 0
+const s3 = AWSXRay.captureAWSv3Client(new S3Client({
+    maxAttempts: 1,
+    requestHandler: {
+        requestTimeout: 1000
     }
-});
-
-// Create S3 client
-const s3 = new AWS.S3({
-    maxRetries: 0,
-    retryDelayOptions: {
-        base: 0
-    }
-});
+}));
 
 exports.putItemHandler = async (event, context) => {
     let response;
@@ -54,10 +49,10 @@ exports.putItemHandler = async (event, context) => {
         console.error('Error in putItemHandler:', err);
         
         // Explicitly log specific errors
-        if (err.code === 'ProvisionedThroughputExceededException') {
+        if (err.name === 'ProvisionedThroughputExceededException') {
             console.error('DynamoDB Throttling Error detected in putItemHandler');
-        } else if (err.code && err.code.startsWith('Access')) {
-            console.error('S3 Access Error detected in putItemHandler:', err.code);
+        } else if (err.name && err.name.startsWith('Access')) {
+            console.error('S3 Access Error detected in putItemHandler:', err.name);
         }
         
         response = {
@@ -67,7 +62,7 @@ exports.putItemHandler = async (event, context) => {
             },
             body: JSON.stringify({
                 message: err.message || 'Internal server error',
-                errorType: err.code || err.name || 'Error',
+                errorType: err.name || 'Error',
                 stackTrace: err.stack || ''
             })
         };
@@ -78,48 +73,43 @@ exports.putItemHandler = async (event, context) => {
 const putItem = async (event) => {
     try {
         const body = JSON.parse(event.body);
-        const id = body.id || uuidv4();
+        const id = body.id || randomUUID();
         const name = body.name;
         const content = body.content || `Default content for ${name}`;
         
-        // First, try to upload content to S3
         const s3Key = `items/${id}.json`;
-        const s3Params = {
-            Bucket: process.env.CONTENT_BUCKET,
-            Key: s3Key,
-            Body: JSON.stringify({
-                id: id,
-                name: name,
-                content: content,
-                timestamp: new Date().toISOString()
-            }),
-            ContentType: 'application/json'
-        };
         
         console.log(`Uploading content to S3 bucket: ${process.env.CONTENT_BUCKET}, key: ${s3Key}`);
         
         try {
-            await s3.putObject(s3Params).promise();
+            await s3.send(new PutObjectCommand({
+                Bucket: process.env.CONTENT_BUCKET,
+                Key: s3Key,
+                Body: JSON.stringify({
+                    id: id,
+                    name: name,
+                    content: content,
+                    timestamp: new Date().toISOString()
+                }),
+                ContentType: 'application/json'
+            }));
             console.log('Successfully uploaded content to S3');
         } catch (s3Error) {
             console.error('Error uploading to S3:', s3Error);
             
-            // Check if this is an access error
-            if (s3Error.code && (s3Error.code === 'AccessDenied' || s3Error.code === 'AccessControlListNotSupported')) {
+            if (s3Error.name === 'AccessDenied' || s3Error.name === 'AccessControlListNotSupported') {
                 console.error('S3 Access Error detected. This may be due to the SIMULATE_S3_ACCESS_ERRORS setting.');
                 
-                // If we're simulating S3 access errors, we want to propagate this error
                 if (process.env.SIMULATE_S3_ACCESS_ERRORS === 'true') {
                     throw s3Error;
                 }
             } else {
-                // For other S3 errors, we'll log but continue to try to save to DynamoDB
                 console.error('Non-access S3 error occurred, continuing with DynamoDB operation');
             }
         }
         
-        // Then, save item metadata to DynamoDB
-        const dynamoParams = {
+        console.log('Saving item to DynamoDB');
+        await docClient.send(new PutCommand({
             TableName: process.env.SAMPLE_TABLE,
             Item: { 
                 id: id, 
@@ -127,10 +117,7 @@ const putItem = async (event) => {
                 s3Key: s3Key,
                 createdAt: new Date().toISOString(),
             }
-        };
-        
-        console.log('Saving item to DynamoDB');
-        await docClient.put(dynamoParams).promise();
+        }));
         console.log('Successfully saved item to DynamoDB');
         
         return {
@@ -142,11 +129,10 @@ const putItem = async (event) => {
     } catch (err) {
         console.error('Error in putItem:', err);
         
-        // Explicitly log specific errors
-        if (err.code === 'ProvisionedThroughputExceededException') {
+        if (err.name === 'ProvisionedThroughputExceededException') {
             console.error('DynamoDB Throttling Error detected in putItem');
         }
         
-        throw err; // Make sure to propagate the error
+        throw err;
     }
 };
